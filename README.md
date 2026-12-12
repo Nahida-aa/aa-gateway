@@ -156,6 +156,19 @@ aa-gateway 内部：
 3. **思考内容**用 OpenAI 的 `reasoning_content` 字段流出（DeepSeek 风格），
    Cherry Studio 等客户端会显示为思考过程。
 
+## 测试
+
+```bash
+bun run test
+```
+
+测试用内置的假上游（`packages/gateway/test/fake-upstream.ts`）在随机端口起一个
+MMSP 服务端，抓取网关实际发出的请求体，因此不需要真实 API key。
+
+`packages/gateway/test/fixtures.ts` 保存了一次真实请求的结构，用于回归。
+
+已知的上游行为（不是网关 bug）见 [`docs/upstream-behaviors.md`](docs/upstream-behaviors.md)。
+
 ## 部署
 
 ### systemd 用户服务

@@ -10,7 +10,8 @@
     "./protocols/openai": "./src/protocols/openai/index.ts"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
   },
   "dependencies": {
     "@prismshadow/mmsp": "0.5.13"

@@ -185,15 +185,20 @@ export function toUniMessages(messages: OpenAIMessage[]): UniMessage[] {
     }
 
     if (msg.role === "tool") {
-      items.push({
+      const text =
+        typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content ?? "");
+      // 客户端常把工具结果同时塞成 text 和 tool_result。同一段文本出现两次，
+      // 模型会把 tool_result 当成新的用户发言、再次发起工具调用（表现为吐出
+      // <||DSML||> 之类的原始标记）。这里只保留 tool_result。
+      const deduped = items.filter(
+        (it) => !(it.type === "text.done" && it.text.trim() === text.trim()),
+      );
+      deduped.push({
         type: "tool_result.done",
-        text:
-          typeof msg.content === "string"
-            ? msg.content
-            : JSON.stringify(msg.content ?? ""),
+        text,
         tool_call_id: String(msg.tool_call_id ?? ""),
       });
-      out.push({ role: "user", content_items: items });
+      out.push({ role: "user", content_items: deduped });
     } else {
       out.push({
         role: msg.role === "user" ? "user" : "assistant",

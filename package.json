@@ -12,7 +12,8 @@
     "typecheck": "bun --filter '*' typecheck",
     "format": "biome format --write .",
     "lint": "biome lint .",
-    "check": "biome check ."
+    "check": "biome check .",
+    "test": "bun --filter @aa/gateway test"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.4.16",
