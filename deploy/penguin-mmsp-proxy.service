@@ -1,0 +1,16 @@
+[Unit]
+Description=aa-gateway: MMSP to OpenAI-compatible proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 密钥放在这个文件里：PENGUIN_API_KEY=ep_xxx
+EnvironmentFile=%h/.config/aa-gateway.env
+WorkingDirectory=%h/repos/studio_ls/aa-gateway/packages/apps/server
+ExecStart=%h/.bun/bin/bun src/index.ts
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
