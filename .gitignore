@@ -1,0 +1,22 @@
+# 依赖
+node_modules/
+
+# 构建产物
+dist/
+build/
+*.tsbuildinfo
+
+# 环境与密钥
+.env
+.env.*
+!.env.example
+*.env
+
+# 临时文件
+tmp/
+*.log
+.DS_Store
+
+# 编辑器
+.vscode/
+.idea/
