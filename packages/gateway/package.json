@@ -1,0 +1,18 @@
+{
+  "name": "@aa/gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "协议转换核心：把源协议（如 MMSP）翻译成通用目标协议（如 OpenAI Chat Completions）",
+  "exports": {
+    ".": "./src/index.ts",
+    "./protocols/mmsp": "./src/protocols/mmsp/index.ts",
+    "./protocols/openai": "./src/protocols/openai/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@prismshadow/mmsp": "0.5.13"
+  }
+}

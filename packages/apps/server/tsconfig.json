@@ -1,0 +1,10 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "paths": {
+      "@aa/gateway": ["../../gateway/src/index.ts"],
+      "@aa/gateway/*": ["../../gateway/src/*"]
+    }
+  },
+  "include": ["src/**/*.ts"]
+}
