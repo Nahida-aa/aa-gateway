@@ -7,6 +7,7 @@
  *   PENGUIN_API_KEY=... bun run start
  */
 
+import { mkdirSync, writeFileSync } from "node:fs";
 import { createChatHandler, createMmspSource } from "@aa/gateway";
 import type { ServerConfig } from "./config";
 import { loadServerConfig } from "./config";
@@ -21,6 +22,17 @@ export function startServer(config: ServerConfig) {
     source,
     models: config.models,
     ownedBy: "penguin",
+    onBody: config.debug
+      ? (body) => {
+          try {
+            const dir = `${import.meta.dir}/../../../tmp`;
+            mkdirSync(dir, { recursive: true });
+            writeFileSync(`${dir}/last-request.json`, JSON.stringify(body, null, 2));
+          } catch {
+            // 调试输出失败不影响请求
+          }
+        }
+      : undefined,
   });
 
   const server = Bun.serve({

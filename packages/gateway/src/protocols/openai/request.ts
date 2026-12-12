@@ -154,12 +154,20 @@ function toUniContentItems(
 ): UniMessage["content_items"] {
   const items: UniMessage["content_items"] = [];
 
-  for (const part of toContentParts(content)) {
-    if (part.type === "text") {
-      if (part.text) items.push({ type: "text.done", text: part.text });
+  for (const raw of toContentParts(content)) {
+    const part = raw as unknown as Record<string, unknown>;
+    const type = part.type;
+
+    if (type === "text") {
+      const text = part.text;
+      if (typeof text === "string" && text) items.push({ type: "text.done", text });
       continue;
     }
-    const item = imageItem(part.image_url);
+
+    // 各种客户端的图片 part：image_url / image / input_image / file
+    const candidate =
+      part.image_url ?? part.image ?? part.input_image ?? part.source ?? part.file;
+    const item = imageItem(candidate) ?? imageItem(part) ?? imageItem(part.data);
     if (item) items.push(item);
   }
 
@@ -255,23 +263,40 @@ export function toConfig(
  * 如果调用方（或任何中间层）把 Buffer 序列化成了 `{type:"Buffer",data:[...]}`，
  * SDK 不会识别，最终上游会报 `Unknown item`。这里统一转回真正的 Buffer。
  */
+/**
+ * 兜底清洗：MMSP SDK 的 `encodeWire` 用 `Buffer.isBuffer` 判断是否转 base64。
+ * 如果调用方（或任何中间层）把 Buffer 序列化成了 `{type:"Buffer",data:[...]}`，
+ * SDK 不会识别，最终上游会报 `Unknown item`。这里统一转回真正的 Buffer。
+ *
+ * 不只处理 `inline_data.done` / `inline_thinking.done`，而是递归扫描每个 item：
+ * 任何形如 `{ type: "Buffer", data: number[] }` 的值都还原，避免新增的类型漏掉。
+ */
 export function normalizeMessages(messages: UniMessage[]): UniMessage[] {
-  const isSerializedBuffer = (v: unknown): v is { type: string; data: number[] } => {
-    if (v === null || typeof v !== "object") return false;
-    const o = v as { type?: unknown; data?: unknown };
-    return o.type === "Buffer" && Array.isArray(o.data);
-  };
-
   return messages.map((msg) => ({
     ...msg,
-    content_items: msg.content_items.map((item) => {
-      if (item.type !== "inline_data.done" && item.type !== "inline_thinking.done") {
-        return item;
-      }
-      // 用 unknown 收窄，避免 Buffer.isBuffer 的类型守卫把类型推成 never
-      const data: unknown = item.data;
-      if (!isSerializedBuffer(data)) return item;
-      return { ...item, data: Buffer.from(data.data) } as typeof item;
-    }),
-  }));
+    content_items: msg.content_items.map((item) => deepRestoreBuffers(item)),
+  })) as UniMessage[];
+}
+
+function looksLikeBuffer(v: unknown): v is { type: "Buffer"; data: number[] } {
+  if (v === null || typeof v !== "object") return false;
+  const o = v as Record<string, unknown>;
+  return o.type === "Buffer" && Array.isArray(o.data);
+}
+
+function deepRestoreBuffers<T>(value: T): T {
+  if (looksLikeBuffer(value)) {
+    return Buffer.from((value as { data: number[] }).data) as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((v) => deepRestoreBuffers(v)) as unknown as T;
+  }
+  if (value !== null && typeof value === "object" && !Buffer.isBuffer(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = deepRestoreBuffers(v);
+    }
+    return out as T;
+  }
+  return value;
 }

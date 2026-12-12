@@ -169,6 +169,23 @@ MMSP 服务端，抓取网关实际发出的请求体，因此不需要真实 AP
 
 已知的上游行为（不是网关 bug）见 [`docs/upstream-behaviors.md`](docs/upstream-behaviors.md)。
 
+## 排查
+
+遇到上游报错时，可以用校验脚本检查一份请求体是否合法：
+
+```bash
+bun scripts/check-request.ts /path/to/request.json
+```
+
+会检查：
+
+- `inline_data.*` 的 `data` 是否为 base64 字符串（不是序列化 Buffer）
+- 工具 schema 是否含 Gemini 拒绝的 `additionalProperties` / `exclusiveMinimum`
+- 每条 `tool_call` 是否有配对的 `tool_result`
+
+设置 `GATEWAY_DEBUG=1` 可把最近一次客户端请求写到
+`packages/apps/server/../../../tmp/last-request.json`。
+
 ## 部署
 
 ### systemd 用户服务

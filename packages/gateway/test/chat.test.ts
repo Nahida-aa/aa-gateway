@@ -220,6 +220,56 @@ describe("消息转换（发给上游的内容）", () => {
     expect(image?.data).toBe(Buffer.from(bytes).toString("base64"));
   });
 
+  test("各种图片 part 形态都能识别", async () => {
+    const png =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const bytes = [...Buffer.from(png, "base64")];
+
+    const shapes = [
+      // 标准 image_url 字符串
+      { type: "image_url", image_url: `data:image/png;base64,${png}` },
+      // image_url 对象
+      { type: "image_url", image_url: { url: `data:image/png;base64,${png}` } },
+      // image 字段
+      { type: "image", image: `data:image/png;base64,${png}` },
+      // 序列化 Buffer 嵌套在 url
+      {
+        type: "image_url",
+        image_url: { url: { type: "Buffer", data: bytes }, mime_type: "image/png" },
+      },
+      // 顶层就是 Buffer 对象
+      {
+        type: "image_url",
+        image_url: { type: "Buffer", data: bytes },
+        mime_type: "image/png",
+      },
+      // data 数组成员
+      { type: "file", data: bytes, mime_type: "image/png" },
+    ];
+
+    for (const shape of shapes) {
+      const { handler, upstream: up } = setup();
+      await post(handler, {
+        model: "test-model",
+        messages: [{ role: "user", content: [{ type: "text", text: "看图" }, shape] }],
+      });
+
+      const items = (
+        up.requests[0].messages as Array<{
+          content_items: Array<Record<string, unknown>>;
+        }>
+      ).flatMap((m) => m.content_items);
+      const image = items.find((it) => it.type === "inline_data.done");
+
+      expect({ shape: shape.type, found: Boolean(image) }).toEqual({
+        shape: shape.type,
+        found: true,
+      });
+      expect(image?.data).toBe(png);
+      up.stop();
+    }
+  });
+
   test("工具 schema 清洗掉 Gemini 不接受的关键字", async () => {
     const { handler, upstream: up } = setup();
 

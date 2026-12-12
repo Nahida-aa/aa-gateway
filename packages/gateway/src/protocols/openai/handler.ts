@@ -26,6 +26,8 @@ export interface ChatHandlerOptions {
   models: string[];
   /** `/v1/models` 里 `owned_by` 字段 */
   ownedBy?: string;
+  /** 调试：把原始请求体写到这个函数里（只在设置时生效） */
+  onBody?: (body: unknown) => void;
 }
 
 function json(status: number, body: unknown): Response {
@@ -41,7 +43,7 @@ function apiError(
 }
 
 export function createChatHandler(options: ChatHandlerOptions) {
-  const { source, models, ownedBy = "aa-gateway" } = options;
+  const { source, models, ownedBy = "aa-gateway", onBody } = options;
 
   async function streamChat(
     body: OpenAIRequestBody,
@@ -214,6 +216,7 @@ export function createChatHandler(options: ChatHandlerOptions) {
       } catch {
         return apiError(400, "请求体不是合法 JSON");
       }
+      onBody?.(body);
 
       const modelID = body.model;
       if (!modelID || !models.includes(modelID)) {
