@@ -187,10 +187,10 @@ describe("消息转换（发给上游的内容）", () => {
       up.requests[0].messages as Array<{ content_items: Array<Record<string, unknown>> }>
     ).flatMap((m) => m.content_items);
 
-    const image = items.find((it) => it.type === "inline_data.done");
+    // 统一走 image_url.done（DeepSeek client 不接受 inline_data.done）
+    const image = items.find((it) => it.type === "image_url.done");
     expect(image).toBeDefined();
-    expect(typeof image?.data).toBe("string");
-    expect(image?.data).toBe(png);
+    expect(image?.image_url).toBe(`data:image/png;base64,${png}`);
   });
 
   test("客户端回传序列化 Buffer 图片也能还原成 base64", async () => {
@@ -216,8 +216,10 @@ describe("消息转换（发给上游的内容）", () => {
       up.requests[0].messages as Array<{ content_items: Array<Record<string, unknown>> }>
     ).flatMap((m) => m.content_items);
 
-    const image = items.find((it) => it.type === "inline_data.done");
-    expect(image?.data).toBe(Buffer.from(bytes).toString("base64"));
+    const image = items.find((it) => it.type === "image_url.done");
+    expect(image?.image_url).toBe(
+      `data:image/png;base64,${Buffer.from(bytes).toString("base64")}`,
+    );
   });
 
   test("各种图片 part 形态都能识别", async () => {
@@ -259,13 +261,13 @@ describe("消息转换（发给上游的内容）", () => {
           content_items: Array<Record<string, unknown>>;
         }>
       ).flatMap((m) => m.content_items);
-      const image = items.find((it) => it.type === "inline_data.done");
+      const image = items.find((it) => it.type === "image_url.done");
 
       expect({ shape: shape.type, found: Boolean(image) }).toEqual({
         shape: shape.type,
         found: true,
       });
-      expect(image?.data).toBe(png);
+      expect(image?.image_url).toBe(`data:image/png;base64,${png}`);
       up.stop();
     }
   });

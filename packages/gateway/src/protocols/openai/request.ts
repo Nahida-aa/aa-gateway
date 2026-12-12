@@ -54,14 +54,21 @@ function toContentParts(content: OpenAIMessage["content"]): OpenAIContentPart[] 
 }
 
 /**
- * 把客户端的图片表示统一成 MMSP 的 content item。
+ * 把客户端的各种图片表示统一成 MMSP 的 `image_url.done`。
  *
- * 客户端可能给出几种形态：
- * - `data:image/png;base64,...` 的 data URL（最常见）
+ * 为什么用 `image_url.done` 而不是 `inline_data.done`：
+ *
+ * MMSP 的各家官方客户端支持的 item 类型不同。`deepseek-official` 只认
+ * `text.done` / `image_url.done` / `thinking.done` / `tool_call.done` /
+ * `tool_result.done`，遇到 `inline_data.done` 会直接抛
+ * `Unknown item`，上游因此返回 400。而 `image_url.done` 在 google_genai、
+ * deepseek_official 等客户端都被支持（data URL 会被就地解析），是更通用的形态。
+ *
+ * 客户端可能给出的形态：
+ * - `data:image/png;base64,...` 的 data URL
  * - `http(s)://...` 的远程 URL
  * - 已被 JSON 序列化过的 Buffer：`{ type: "Buffer", data: [137, 80, ...] }`
- *   （某些客户端回传历史时会把 Buffer 直接 stringify，必须能还原）
- * - `{ data: [...] }` / `{ data: "base64" }` / `{ b64_json: "..." }` 等宽松形态
+ * - `{ data: [...] }` / `{ data: "base64" }` / `{ b64_json: "..." }` / `{ url: ... }`
  */
 function isSerializedBuffer(v: unknown): v is { type: string; data: number[] } {
   if (v === null || typeof v !== "object") return false;
@@ -69,25 +76,14 @@ function isSerializedBuffer(v: unknown): v is { type: string; data: number[] } {
   return o.type === "Buffer" && Array.isArray(o.data);
 }
 
-function imageItem(url: unknown): UniMessage["content_items"][number] | undefined {
-  // 字符串直接走 data URL / 远程 URL
-  const asString = typeof url === "string" ? url : undefined;
+function toDataUrl(mime: string, bytes: Uint8Array): string {
+  return `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`;
+}
 
-  if (asString) {
-    if (asString.startsWith("data:")) {
-      const comma = asString.indexOf(",");
-      if (comma < 0) return undefined;
-      const mime =
-        asString.slice(0, comma).match(/^data:([^;]+)/)?.[1] ??
-        "application/octet-stream";
-      return {
-        type: "inline_data.done",
-        mime_type: mime,
-        // SDK 用 Buffer.isBuffer 判断后再 base64 编码，所以这里必须给 Buffer
-        data: Buffer.from(asString.slice(comma + 1), "base64"),
-      };
-    }
-    return { type: "image_url.done", image_url: asString };
+function imageItem(url: unknown): UniMessage["content_items"][number] | undefined {
+  // 1) 字符串：data URL 或远程 URL，直接用
+  if (typeof url === "string") {
+    return url ? { type: "image_url.done", image_url: url } : undefined;
   }
 
   if (!url || typeof url !== "object") return undefined;
@@ -98,52 +94,52 @@ function imageItem(url: unknown): UniMessage["content_items"][number] | undefine
     (o.mimeType as string | undefined) ??
     "image/png";
 
-  // { url: "..." } 或 { url: { Buffer } }：递归交给内层判断
+  // 2) 形如 { url: ... } —— 递归处理内层，保留外层 mime
   if (o.url !== undefined && o.url !== null) {
     const inner = imageItem(o.url);
-    if (inner) {
-      // 外层指定了 mime 时覆盖内层的默认值
-      if (inner.type === "inline_data.done" && (o.mime_type || o.mimeType)) {
-        return { ...inner, mime_type: mime };
+    if (inner && o.url !== undefined) {
+      // 内层若被转成 data URL 且外层指明了 mime，就用外层的 mime
+      if ((o.mime_type || o.mimeType) && inner.type === "image_url.done") {
+        const innerUrl = inner.image_url;
+        if (typeof innerUrl === "string" && innerUrl.startsWith("data:")) {
+          const comma = innerUrl.indexOf(",");
+          if (comma > 0) {
+            return {
+              type: "image_url.done",
+              image_url: `data:${mime};base64,${innerUrl.slice(comma + 1)}`,
+            };
+          }
+        }
       }
       return inner;
     }
   }
 
-  // 2) 被序列化的 Buffer
+  // 3) 序列化 Buffer → data URL
   if (isSerializedBuffer(url)) {
-    return { type: "inline_data.done", mime_type: mime, data: Buffer.from(url.data) };
+    return {
+      type: "image_url.done",
+      image_url: toDataUrl(mime, Uint8Array.from(url.data)),
+    };
   }
 
-  // 3) 其他宽松形态
+  // 4) 其他宽松形态
   if (Array.isArray(o.data)) {
     return {
-      type: "inline_data.done",
-      mime_type: mime,
-      data: Buffer.from(o.data as number[]),
+      type: "image_url.done",
+      image_url: toDataUrl(mime, Uint8Array.from(o.data as number[])),
     };
   }
   if (ArrayBuffer.isView(o.data)) {
     const view = o.data as Uint8Array;
-    return {
-      type: "inline_data.done",
-      mime_type: mime,
-      data: Buffer.from(view.buffer, view.byteOffset, view.byteLength),
-    };
+    return { type: "image_url.done", image_url: toDataUrl(mime, view) };
   }
   if (typeof o.data === "string") {
-    return {
-      type: "inline_data.done",
-      mime_type: mime,
-      data: Buffer.from(o.data, "base64"),
-    };
+    const m = o.data.startsWith("data:") ? o.data : `data:${mime};base64,${o.data}`;
+    return { type: "image_url.done", image_url: m };
   }
   if (typeof o.b64_json === "string") {
-    return {
-      type: "inline_data.done",
-      mime_type: mime,
-      data: Buffer.from(o.b64_json, "base64"),
-    };
+    return { type: "image_url.done", image_url: `data:${mime};base64,${o.b64_json}` };
   }
 
   return undefined;

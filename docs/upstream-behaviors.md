@@ -37,6 +37,43 @@ tool_calls: undefined
 - 若在聊天客户端里手动粘贴了含工具往返的历史却没声明工具，可能出现该现象。
 - 网关无法自动补全工具定义（不知道客户端有哪些工具），故不做处理。
 
+## `inline_data.done` 被 DeepSeek 拒绝
+
+### 现象
+
+上游返回 400，提供商日志里能看到：
+
+```text
+Unknown item: {"type":"inline_data.done","mime_type":"image/png","data":{...}}
+```
+
+### 原因
+
+MMSP 的各家官方客户端支持的 item 类型不同：
+
+| client              | 支持的 item                                                                          |
+| ------------------- | ------------------------------------------------------------------------------------ |
+| `deepseek-official` | `text.done`、`image_url.done`、`thinking.done`、`tool_call.done`、`tool_result.done` |
+| `google-genai`      | 上面全部 + `inline_data.done`、`inline_thinking.done`                                |
+
+`deepseek-official` **不认识 `inline_data.done`**，遇到就抛 `Unknown item`，
+上游因此返回 400。图片只能以 `image_url.done` 传入。
+
+### 处理
+
+网关统一把各种图片表示转成 `image_url.done`（data URL 形式），
+不使用 `inline_data.done`。`google-genai` 也能解析 data URL 形式的
+`image_url.done`，所以这个选择对所有客户端都成立。
+
+实测同一份 2.9 MB、22 张图的请求：
+
+| 图片形态           | 结果     |
+| ------------------ | -------- |
+| `inline_data.done` | HTTP 400 |
+| `image_url.done`   | HTTP 200 |
+
+见 `packages/gateway/src/protocols/openai/request.ts` 的 `imageItem`。
+
 ## 工具结果重复出现
 
 ### 现象
