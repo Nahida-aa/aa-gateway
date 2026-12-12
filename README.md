@@ -73,15 +73,15 @@ packages/
 
 ## 环境变量
 
-| 变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `PENGUIN_API_KEY` | — | Penguin Go 的 key（与 `MMSP_API_KEY` 二选一，必需） |
-| `MMSP_API_KEY` | — | 其他 MMSP 服务的 key |
-| `MMSP_BASE_URL` | `https://go.penguin.ooo/api/v1` | 上游 MMSP 地址 |
-| `PORT` | `25753` | 本地监听端口 |
-| `HOST` | `127.0.0.1` | 本地监听地址（朋友要访问就改成 `0.0.0.0`） |
-| `GATEWAY_MODELS` | 内置 10 个 | 逗号分隔的模型 ID，覆盖默认列表 |
-| `GATEWAY_DEBUG` | 关 | `1` 时输出调试日志 |
+| 变量              | 默认值                          | 说明                                                |
+| ----------------- | ------------------------------- | --------------------------------------------------- |
+| `PENGUIN_API_KEY` | —                               | Penguin Go 的 key（与 `MMSP_API_KEY` 二选一，必需） |
+| `MMSP_API_KEY`    | —                               | 其他 MMSP 服务的 key                                |
+| `MMSP_BASE_URL`   | `https://go.penguin.ooo/api/v1` | 上游 MMSP 地址                                      |
+| `PORT`            | `25753`                         | 本地监听端口                                        |
+| `HOST`            | `127.0.0.1`                     | 本地监听地址（朋友要访问就改成 `0.0.0.0`）          |
+| `GATEWAY_MODELS`  | 内置 10 个                      | 逗号分隔的模型 ID，覆盖默认列表                     |
+| `GATEWAY_DEBUG`   | 关                              | `1` 时输出调试日志                                  |
 
 ## 接入客户端
 
@@ -138,14 +138,14 @@ aa-gateway 内部：
   apps/server  ──组装──▶  protocols/openai  ◀──UniMessage/UniEvent──▶  protocols/mmsp
 ```
 
-| 模块 | 职责 |
-| --- | --- |
-| `protocols/mmsp` | 调用上游 MMSP，产出 `UniEvent` |
-| `protocols/openai/request.ts` | OpenAI 请求 → `UniMessage`/`UniConfig` |
-| `protocols/openai/response.ts` | `UniEvent` → OpenAI 用量/结束原因 |
-| `protocols/openai/handler.ts` | HTTP 路由、流式/非流式响应 |
-| `shared/schema.ts` | JSON Schema 清洗（Gemini 兼容性） |
-| `apps/server` | 环境变量 + `Bun.serve` 启动 |
+| 模块                           | 职责                                   |
+| ------------------------------ | -------------------------------------- |
+| `protocols/mmsp`               | 调用上游 MMSP，产出 `UniEvent`         |
+| `protocols/openai/request.ts`  | OpenAI 请求 → `UniMessage`/`UniConfig` |
+| `protocols/openai/response.ts` | `UniEvent` → OpenAI 用量/结束原因      |
+| `protocols/openai/handler.ts`  | HTTP 路由、流式/非流式响应             |
+| `shared/schema.ts`             | JSON Schema 清洗（Gemini 兼容性）      |
+| `apps/server`                  | 环境变量 + `Bun.serve` 启动            |
 
 ### 已知兼容性处理
 

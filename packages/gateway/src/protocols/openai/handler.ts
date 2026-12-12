@@ -1,13 +1,15 @@
 /**
  * OpenAI Chat Completions 的 HTTP 处理器。
- *
- * 源协议通过 `Source` 接口注入，因此本层与 MMSP 无关：将来新增其他源协议
- * （Anthropic、Gemini 等）时，只要能产出 `UniEvent`，就能复用这里。
  */
 
 import type { UniConfig, UniEvent, UniMessage } from "@prismshadow/mmsp";
 import type { OpenAIRequestBody } from "./request";
-import { extractSystemPrompt, toConfig, toUniMessages } from "./request";
+import {
+  extractSystemPrompt,
+  normalizeMessages,
+  toConfig,
+  toUniMessages,
+} from "./request";
 import { toFinishReason, toUsage } from "./response";
 
 /** 源协议只需实现这一个方法。 */
@@ -88,6 +90,18 @@ export function createChatHandler(options: ChatHandlerOptions) {
                         id: item.tool_call_id,
                         type: "function",
                         function: { name: item.name, arguments: item.arguments },
+                      },
+                    ],
+                  }),
+                );
+              } else if (item.type === "inline_data.done") {
+                // 模型生成的图片：OpenAI Chat 协议没有标准字段，用 images 数组传出
+                send(
+                  chunk({
+                    images: [
+                      {
+                        mime_type: item.mime_type,
+                        b64_json: Buffer.from(item.data).toString("base64"),
                       },
                     ],
                   }),
@@ -208,7 +222,7 @@ export function createChatHandler(options: ChatHandlerOptions) {
 
       const systemPrompt = extractSystemPrompt(body.messages ?? []);
       const config = toConfig(body, systemPrompt);
-      const messages = toUniMessages(body.messages ?? []);
+      const messages = normalizeMessages(toUniMessages(body.messages ?? []));
 
       return body.stream
         ? streamChat(body, modelID, messages, config)

@@ -53,6 +53,119 @@ function toContentParts(content: OpenAIMessage["content"]): OpenAIContentPart[] 
   return Array.isArray(content) ? content : [];
 }
 
+/**
+ * 把客户端的图片表示统一成 MMSP 的 content item。
+ *
+ * 客户端可能给出几种形态：
+ * - `data:image/png;base64,...` 的 data URL（最常见）
+ * - `http(s)://...` 的远程 URL
+ * - 已被 JSON 序列化过的 Buffer：`{ type: "Buffer", data: [137, 80, ...] }`
+ *   （某些客户端回传历史时会把 Buffer 直接 stringify，必须能还原）
+ * - `{ data: [...] }` / `{ data: "base64" }` / `{ b64_json: "..." }` 等宽松形态
+ */
+function isSerializedBuffer(v: unknown): v is { type: string; data: number[] } {
+  if (v === null || typeof v !== "object") return false;
+  const o = v as { type?: unknown; data?: unknown };
+  return o.type === "Buffer" && Array.isArray(o.data);
+}
+
+function imageItem(url: unknown): UniMessage["content_items"][number] | undefined {
+  // 字符串直接走 data URL / 远程 URL
+  const asString = typeof url === "string" ? url : undefined;
+
+  if (asString) {
+    if (asString.startsWith("data:")) {
+      const comma = asString.indexOf(",");
+      if (comma < 0) return undefined;
+      const mime =
+        asString.slice(0, comma).match(/^data:([^;]+)/)?.[1] ??
+        "application/octet-stream";
+      return {
+        type: "inline_data.done",
+        mime_type: mime,
+        // SDK 用 Buffer.isBuffer 判断后再 base64 编码，所以这里必须给 Buffer
+        data: Buffer.from(asString.slice(comma + 1), "base64"),
+      };
+    }
+    return { type: "image_url.done", image_url: asString };
+  }
+
+  if (!url || typeof url !== "object") return undefined;
+
+  const o = url as Record<string, unknown>;
+  const mime =
+    (o.mime_type as string | undefined) ??
+    (o.mimeType as string | undefined) ??
+    "image/png";
+
+  // { url: "..." } 或 { url: { Buffer } }：递归交给内层判断
+  if (o.url !== undefined && o.url !== null) {
+    const inner = imageItem(o.url);
+    if (inner) {
+      // 外层指定了 mime 时覆盖内层的默认值
+      if (inner.type === "inline_data.done" && (o.mime_type || o.mimeType)) {
+        return { ...inner, mime_type: mime };
+      }
+      return inner;
+    }
+  }
+
+  // 2) 被序列化的 Buffer
+  if (isSerializedBuffer(url)) {
+    return { type: "inline_data.done", mime_type: mime, data: Buffer.from(url.data) };
+  }
+
+  // 3) 其他宽松形态
+  if (Array.isArray(o.data)) {
+    return {
+      type: "inline_data.done",
+      mime_type: mime,
+      data: Buffer.from(o.data as number[]),
+    };
+  }
+  if (ArrayBuffer.isView(o.data)) {
+    const view = o.data as Uint8Array;
+    return {
+      type: "inline_data.done",
+      mime_type: mime,
+      data: Buffer.from(view.buffer, view.byteOffset, view.byteLength),
+    };
+  }
+  if (typeof o.data === "string") {
+    return {
+      type: "inline_data.done",
+      mime_type: mime,
+      data: Buffer.from(o.data, "base64"),
+    };
+  }
+  if (typeof o.b64_json === "string") {
+    return {
+      type: "inline_data.done",
+      mime_type: mime,
+      data: Buffer.from(o.b64_json, "base64"),
+    };
+  }
+
+  return undefined;
+}
+
+function toUniContentItems(
+  content: OpenAIMessage["content"],
+): UniMessage["content_items"] {
+  const items: UniMessage["content_items"] = [];
+
+  for (const part of toContentParts(content)) {
+    if (part.type === "text") {
+      if (part.text) items.push({ type: "text.done", text: part.text });
+      continue;
+    }
+    const item = imageItem(part.image_url);
+    if (item) items.push(item);
+  }
+
+  return items;
+}
+
 export function toUniMessages(messages: OpenAIMessage[]): UniMessage[] {
   const out: UniMessage[] = [];
 
@@ -60,32 +173,7 @@ export function toUniMessages(messages: OpenAIMessage[]): UniMessage[] {
     // 系统提示词单独进入 config.system_prompt
     if (msg.role === "system") continue;
 
-    const items: UniMessage["content_items"] = [];
-
-    for (const part of toContentParts(msg.content)) {
-      if (part.type === "text") {
-        if (part.text) items.push({ type: "text.done", text: part.text });
-        continue;
-      }
-
-      const url =
-        typeof part.image_url === "string" ? part.image_url : part.image_url?.url;
-      if (!url) continue;
-
-      if (url.startsWith("data:")) {
-        const comma = url.indexOf(",");
-        const mime =
-          url.slice(0, comma).match(/^data:([^;]+)/)?.[1] ?? "application/octet-stream";
-        items.push({
-          type: "inline_data.done",
-          mime_type: mime,
-          // SDK 用 Buffer.isBuffer 判断后再 base64 编码，所以这里必须给 Buffer
-          data: Buffer.from(url.slice(comma + 1), "base64"),
-        });
-      } else {
-        items.push({ type: "image_url.done", image_url: url });
-      }
-    }
+    const items = toUniContentItems(msg.content);
 
     for (const tc of msg.tool_calls ?? []) {
       items.push({
@@ -155,4 +243,30 @@ export function toConfig(
   }
 
   return config;
+}
+
+/**
+ * 兜底清洗：MMSP SDK 的 `encodeWire` 用 `Buffer.isBuffer` 判断是否转 base64。
+ * 如果调用方（或任何中间层）把 Buffer 序列化成了 `{type:"Buffer",data:[...]}`，
+ * SDK 不会识别，最终上游会报 `Unknown item`。这里统一转回真正的 Buffer。
+ */
+export function normalizeMessages(messages: UniMessage[]): UniMessage[] {
+  const isSerializedBuffer = (v: unknown): v is { type: string; data: number[] } => {
+    if (v === null || typeof v !== "object") return false;
+    const o = v as { type?: unknown; data?: unknown };
+    return o.type === "Buffer" && Array.isArray(o.data);
+  };
+
+  return messages.map((msg) => ({
+    ...msg,
+    content_items: msg.content_items.map((item) => {
+      if (item.type !== "inline_data.done" && item.type !== "inline_thinking.done") {
+        return item;
+      }
+      // 用 unknown 收窄，避免 Buffer.isBuffer 的类型守卫把类型推成 never
+      const data: unknown = item.data;
+      if (!isSerializedBuffer(data)) return item;
+      return { ...item, data: Buffer.from(data.data) } as typeof item;
+    }),
+  }));
 }

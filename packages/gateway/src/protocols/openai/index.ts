@@ -13,6 +13,11 @@ export type {
   OpenAIRequestBody,
   OpenAIToolCall,
 } from "./request";
-export { extractSystemPrompt, toConfig, toUniMessages } from "./request";
+export {
+  extractSystemPrompt,
+  normalizeMessages,
+  toConfig,
+  toUniMessages,
+} from "./request";
 export type { OpenAIUsage } from "./response";
 export { toFinishReason, toUsage } from "./response";
