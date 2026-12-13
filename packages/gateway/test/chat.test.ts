@@ -112,6 +112,45 @@ describe("消息转换（发给上游的内容）", () => {
     expect(toolResult).toMatchObject({ tool_call_id: "call_1", text: "hi" });
   });
 
+  test("连续多条 tool 结果合并进同一个 user turn", async () => {
+    const { handler, upstream: up } = setup();
+
+    await post(handler, {
+      model: "test-model",
+      messages: [
+        { role: "user", content: "检查" },
+        {
+          role: "assistant",
+          content: "我来检查",
+          tool_calls: [
+            { id: "c1", type: "function", function: { name: "shell", arguments: "{}" } },
+            { id: "c2", type: "function", function: { name: "glob", arguments: "{}" } },
+            { id: "c3", type: "function", function: { name: "grep", arguments: "{}" } },
+          ],
+        },
+        { role: "tool", tool_call_id: "c1", content: "ok1" },
+        { role: "tool", tool_call_id: "c2", content: "ok2" },
+        { role: "tool", tool_call_id: "c3", content: "ok3" },
+      ],
+    });
+
+    const messages = up.requests[0].messages as Array<{
+      role: string;
+      content_items: Array<Record<string, unknown>>;
+    }>;
+
+    // 找到含 tool_result 的 user turn —— 必须只有一个且含全部 3 个结果
+    const resultTurns = messages.filter((m) =>
+      m.content_items.some((it) => it.type === "tool_result.done"),
+    );
+    expect(resultTurns).toHaveLength(1);
+
+    const resultIds = resultTurns[0].content_items
+      .filter((it) => it.type === "tool_result.done")
+      .map((it) => it.tool_call_id);
+    expect(resultIds).toEqual(["c1", "c2", "c3"]);
+  });
+
   test("工具结果与 text 重复时只保留 tool_result", async () => {
     const { handler, upstream: up } = setup();
 

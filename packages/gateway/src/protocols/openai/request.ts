@@ -211,6 +211,38 @@ export function toUniMessages(messages: OpenAIMessage[]): UniMessage[] {
     }
   }
 
+  // Google 要求一个 model turn 里的所有 functionCall，其 functionResponse
+  // 必须出现在同一个 user turn 里（数量相等）。客户端通常把每次工具结果
+  // 作为独立的 role:"tool" 消息发来，这里把连续的纯 tool_result 消息合并。
+  return mergeConsecutiveToolResults(out);
+}
+
+/**
+ * 把连续的、只含 tool_result.done 的 user 消息合并为一条。
+ * 这样 google-genai 会把它们放进同一个 user content，functionResponse 数量
+ * 才能与前面 assistant turn 的 functionCall 对齐。
+ */
+function mergeConsecutiveToolResults(messages: UniMessage[]): UniMessage[] {
+  const out: UniMessage[] = [];
+  for (const msg of messages) {
+    const isToolResultOnly =
+      msg.role === "user" &&
+      msg.content_items.length > 0 &&
+      msg.content_items.every((it) => it.type === "tool_result.done");
+
+    const prev = out[out.length - 1];
+    const prevIsToolResultOnly =
+      prev?.role === "user" &&
+      prev.content_items.length > 0 &&
+      prev.content_items.every((it) => it.type === "tool_result.done");
+
+    if (isToolResultOnly && prevIsToolResultOnly) {
+      // 合并：保留各自的 tool_result item（它们带不同的 tool_call_id）
+      prev.content_items = [...prev.content_items, ...msg.content_items];
+    } else {
+      out.push(msg);
+    }
+  }
   return out;
 }
 

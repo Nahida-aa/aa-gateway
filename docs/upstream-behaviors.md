@@ -74,6 +74,41 @@ MMSP 的各家官方客户端支持的 item 类型不同：
 
 见 `packages/gateway/src/protocols/openai/request.ts` 的 `imageItem`。
 
+## 连续工具结果必须合并进同一个 user turn
+
+### 现象
+
+上游返回 400：
+
+```text
+Please ensure that the number of function response parts is equal to
+the number of function call parts of the function call turn.
+```
+
+### 原因
+
+Google 要求：一个 model turn 里的所有 `functionCall`，其 `functionResponse`
+必须出现在**紧接着的同一个 user turn** 里，数量相等。
+
+但客户端通常把每次工具结果作为独立的 `role:"tool"` 消息发送。网关原本
+逐条转成独立的 user 消息，导致 3 个 `functionCall` 后面跟着 3 个各自只含
+1 个 `functionResponse` 的 user turn，Google 判定数量不匹配。
+
+### 处理
+
+`toUniMessages` 末尾调用 `mergeConsecutiveToolResults`，把连续的、只含
+`tool_result.done` 的 user 消息合并为一条。
+
+实测同一份 3.5 MB、736 条消息的请求：
+
+| 形态                               | 结果     |
+| ---------------------------------- | -------- |
+| 330 条独立的 tool_result user 消息 | HTTP 400 |
+| 合并后 722 条消息                  | HTTP 200 |
+
+见 `packages/gateway/src/protocols/openai/request.ts` 的
+`mergeConsecutiveToolResults`。
+
 ## 工具结果重复出现
 
 ### 现象
