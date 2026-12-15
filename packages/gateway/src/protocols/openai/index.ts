@@ -6,6 +6,7 @@
  * - 源协议事件 → OpenAI 分块 / 非流式响应
  */
 
+export type { HandlerEvent } from "./handler";
 export { createChatHandler } from "./handler";
 export type {
   OpenAIContentPart,

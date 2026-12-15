@@ -18,8 +18,46 @@ export interface Source {
     modelID: string,
     messages: UniMessage[],
     config: UniConfig,
+    signal?: AbortSignal,
   ): AsyncGenerator<UniEvent>;
 }
+
+/**
+ * 可观测性事件。server 层把它们写到 journal，便于在 journalctl 里
+ * 精确定位请求生命周期、上游错误和客户端断连。
+ */
+export type HandlerEvent =
+  | {
+      kind: "request";
+      id: string;
+      model: string;
+      messageCount: number;
+      stream: boolean;
+      at: number;
+    }
+  | {
+      kind: "done";
+      id: string;
+      model: string;
+      finishReason: string;
+      durationMs: number;
+      chunks: number;
+    }
+  | {
+      kind: "upstream-error";
+      id: string;
+      model: string;
+      message: string;
+      durationMs: number;
+      chunks: number;
+    }
+  | {
+      kind: "client-aborted";
+      id: string;
+      model: string;
+      durationMs: number;
+      chunks: number;
+    };
 
 export interface ChatHandlerOptions {
   source: Source;
@@ -28,6 +66,10 @@ export interface ChatHandlerOptions {
   ownedBy?: string;
   /** 调试：把原始请求体写到这个函数里（只在设置时生效） */
   onBody?: (body: unknown) => void;
+  /** 可观测性：请求生命周期事件 */
+  onEvent?: (event: HandlerEvent) => void;
+  /** 上游调用超时（毫秒）。默认 5 分钟。 */
+  upstreamTimeoutMs?: number;
 }
 
 function json(status: number, body: unknown): Response {
@@ -43,9 +85,17 @@ function apiError(
 }
 
 export function createChatHandler(options: ChatHandlerOptions) {
-  const { source, models, ownedBy = "aa-gateway", onBody } = options;
+  const {
+    source,
+    models,
+    ownedBy = "aa-gateway",
+    onBody,
+    onEvent,
+    upstreamTimeoutMs = 5 * 60 * 1000,
+  } = options;
 
   async function streamChat(
+    req: Request,
     body: OpenAIRequestBody,
     modelID: string,
     messages: UniMessage[],
@@ -53,12 +103,57 @@ export function createChatHandler(options: ChatHandlerOptions) {
   ): Promise<Response> {
     const id = `chatcmpl-${Date.now().toString(36)}`;
     const created = Math.floor(Date.now() / 1000);
+    const started = Date.now();
     const encoder = new TextEncoder();
+
+    // 合并客户端断开信号与超时信号。客户端断开时及时中止上游，
+    // 超时时也能主动收尾而不是无限等待。
+    let chunksSent = 0;
+    let finished = false;
+    let closing = false; // 主动收尾标记：正常结束时不再上报 abort
+
+    const controllerAbort = new AbortController();
+    const timeoutSignal = AbortSignal.timeout(upstreamTimeoutMs);
+    const signal = AbortSignal.any([req.signal, timeoutSignal, controllerAbort.signal]);
+    signal.addEventListener("abort", () => {
+      if (closing) return;
+      const timedOut = timeoutSignal.aborted && !req.signal.aborted;
+      onEvent?.({
+        kind: timedOut ? "upstream-error" : "client-aborted",
+        id,
+        model: modelID,
+        message: timedOut ? `上游超时（${upstreamTimeoutMs}ms）` : "客户端断开连接",
+        durationMs: Date.now() - started,
+        chunks: chunksSent,
+      });
+    });
 
     const readable = new ReadableStream<Uint8Array>({
       async start(controller) {
+        let closed = false;
+        // enqueue/close 必须幂等：客户端可能已经断开（controller 已关闭），
+        // 此时再次 enqueue 会抛错，让 start() 的 Promise reject，进而导致
+        // Bun 把连接 reset，客户端看到 ECONNRESET。这里吞掉此类错误。
+        const safeEnqueue = (bytes: Uint8Array) => {
+          if (closed) return;
+          try {
+            controller.enqueue(bytes);
+            chunksSent++;
+          } catch {
+            closed = true;
+          }
+        };
+        const safeClose = () => {
+          if (closed) return;
+          closed = true;
+          try {
+            controller.close();
+          } catch {
+            // 已关闭
+          }
+        };
         const send = (payload: unknown) =>
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+          safeEnqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
 
         const chunk = (
           delta: Record<string, unknown>,
@@ -71,13 +166,12 @@ export function createChatHandler(options: ChatHandlerOptions) {
           choices: [{ index: 0, delta, finish_reason: finishReason }],
         });
 
+        let finishReason: "stop" | "tool_calls" = "stop";
+
         try {
           send(chunk({ role: "assistant", content: "" }));
 
-          let finishReason: "stop" | "tool_calls" = "stop";
-          let usage = toUsage(null);
-
-          for await (const event of source.stream(modelID, messages, config)) {
+          for await (const event of source.stream(modelID, messages, config, signal)) {
             for (const item of event.content_items) {
               if (item.type === "text.delta") {
                 send(chunk({ content: item.text }));
@@ -113,21 +207,49 @@ export function createChatHandler(options: ChatHandlerOptions) {
 
             if (event.event_type === "stop") {
               finishReason = toFinishReason(event.finish_reason);
-              usage = toUsage(event.usage_metadata);
+              const usage = toUsage(event.usage_metadata);
+              send({
+                ...chunk({}, finishReason),
+                ...(body.stream_options?.include_usage ? { usage } : {}),
+              });
+              safeEnqueue(encoder.encode("data: [DONE]\n\n"));
+              finished = true;
             }
           }
 
-          send({
-            ...chunk({}, finishReason),
-            ...(body.stream_options?.include_usage ? { usage } : {}),
+          if (!finished) {
+            // 上游流结束但没有 stop 事件：补一个 finish，避免客户端一直等
+            send(chunk({}, finishReason));
+            safeEnqueue(encoder.encode("data: [DONE]\n\n"));
+          }
+
+          onEvent?.({
+            kind: "done",
+            id,
+            model: modelID,
+            finishReason,
+            durationMs: Date.now() - started,
+            chunks: chunksSent,
           });
-          controller.enqueue(encoder.encode("data: [DONE]\n\n"));
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
-          send({ error: { message, type: "server_error" } });
-          controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+          onEvent?.({
+            kind: "upstream-error",
+            id,
+            model: modelID,
+            message,
+            durationMs: Date.now() - started,
+            chunks: chunksSent,
+          });
+          // 客户端已断开时不再写 error chunk（enqueue 会失败，但被 safeEnqueue 吞掉）
+          if (!req.signal.aborted) {
+            send({ error: { message, type: "server_error" } });
+            safeEnqueue(encoder.encode("data: [DONE]\n\n"));
+          }
         } finally {
-          controller.close();
+          closing = true;
+          controllerAbort.abort();
+          safeClose();
         }
       },
     });
@@ -143,12 +265,15 @@ export function createChatHandler(options: ChatHandlerOptions) {
   }
 
   async function jsonChat(
+    req: Request,
     modelID: string,
     messages: UniMessage[],
     config: UniConfig,
   ): Promise<Response> {
     const id = `chatcmpl-${Date.now().toString(36)}`;
     const created = Math.floor(Date.now() / 1000);
+    const started = Date.now();
+    const signal = AbortSignal.any([req.signal, AbortSignal.timeout(upstreamTimeoutMs)]);
 
     let text = "";
     const toolCalls: Array<{
@@ -158,9 +283,11 @@ export function createChatHandler(options: ChatHandlerOptions) {
     }> = [];
     let finishReason: "stop" | "tool_calls" = "stop";
     let usage = toUsage(null);
+    let chunks = 0;
 
     try {
-      for await (const event of source.stream(modelID, messages, config)) {
+      for await (const event of source.stream(modelID, messages, config, signal)) {
+        chunks++;
         for (const item of event.content_items) {
           if (item.type === "text.delta") {
             text += item.text;
@@ -185,6 +312,15 @@ export function createChatHandler(options: ChatHandlerOptions) {
       };
       if (toolCalls.length) message.tool_calls = toolCalls;
 
+      onEvent?.({
+        kind: "done",
+        id,
+        model: modelID,
+        finishReason,
+        durationMs: Date.now() - started,
+        chunks,
+      });
+
       return json(200, {
         id,
         object: "chat.completion",
@@ -195,6 +331,15 @@ export function createChatHandler(options: ChatHandlerOptions) {
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      const kind = req.signal.aborted ? "client-aborted" : "upstream-error";
+      onEvent?.({
+        kind,
+        id,
+        model: modelID,
+        message,
+        durationMs: Date.now() - started,
+        chunks,
+      });
       return apiError(500, message, "server_error");
     }
   }
@@ -227,9 +372,18 @@ export function createChatHandler(options: ChatHandlerOptions) {
       const config = toConfig(body, systemPrompt);
       const messages = normalizeMessages(toUniMessages(body.messages ?? []));
 
+      onEvent?.({
+        kind: "request",
+        id: `pending-${Date.now().toString(36)}`,
+        model: modelID,
+        messageCount: messages.length,
+        stream: Boolean(body.stream),
+        at: Date.now(),
+      });
+
       return body.stream
-        ? streamChat(body, modelID, messages, config)
-        : jsonChat(modelID, messages, config);
+        ? streamChat(req, body, modelID, messages, config)
+        : jsonChat(req, modelID, messages, config);
     }
 
     return apiError(404, `未知路径：${url.pathname}`);

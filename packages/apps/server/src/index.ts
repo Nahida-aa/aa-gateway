@@ -8,9 +8,38 @@
  */
 
 import { mkdirSync, writeFileSync } from "node:fs";
-import { createChatHandler, createMmspSource } from "@aa/gateway";
+import { createChatHandler, createMmspSource, type HandlerEvent } from "@aa/gateway";
 import type { ServerConfig } from "./config";
 import { loadServerConfig } from "./config";
+
+/** 把可观测性事件写成一行日志，systemd journal 会自动收集。 */
+function logEvent(event: HandlerEvent) {
+  const at = new Date().toISOString();
+  switch (event.kind) {
+    case "request":
+      console.log(
+        `[req] ${at} ${event.model} stream=${event.stream} messages=${event.messageCount}`,
+      );
+      break;
+    case "done":
+      console.log(
+        `[done] ${at} ${event.model} finish=${event.finishReason} ` +
+          `${event.durationMs}ms chunks=${event.chunks}`,
+      );
+      break;
+    case "upstream-error":
+      console.error(
+        `[error] ${at} ${event.model} ${event.durationMs}ms chunks=${event.chunks} ` +
+          `${JSON.stringify(event.message)}`,
+      );
+      break;
+    case "client-aborted":
+      console.warn(
+        `[abort] ${at} ${event.model} ${event.durationMs}ms chunks=${event.chunks}`,
+      );
+      break;
+  }
+}
 
 export function startServer(config: ServerConfig) {
   const source = createMmspSource({
@@ -22,6 +51,7 @@ export function startServer(config: ServerConfig) {
     source,
     models: config.models,
     ownedBy: "penguin",
+    onEvent: logEvent,
     onBody: config.debug
       ? (body) => {
           try {

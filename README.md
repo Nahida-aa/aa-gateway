@@ -183,8 +183,18 @@ bun scripts/check-request.ts /path/to/request.json
 - 工具 schema 是否含 Gemini 拒绝的 `additionalProperties` / `exclusiveMinimum`
 - 每条 `tool_call` 是否有配对的 `tool_result`
 
+网关把每个请求的生命周期写到 journal（`[req]` / `[done]` / `[error]` /
+`[abort]`，含模型、耗时、chunk 数、错误详情）：
+
+```bash
+journalctl --user -u penguin-mmsp-proxy.service --since "10 min ago" --no-pager
+```
+
 设置 `GATEWAY_DEBUG=1` 可把最近一次客户端请求写到
 `packages/apps/server/../../../tmp/last-request.json`。
+
+**加固行为**：上游调用默认 5 分钟超时；客户端断开或超时后主动收尾，
+不会无限等待；SSE 错误路径幂等关闭，避免因二次抛错导致连接被 reset。
 
 ## 部署
 

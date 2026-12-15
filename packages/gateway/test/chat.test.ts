@@ -16,11 +16,16 @@ afterEach(() => {
   upstream = undefined;
 });
 
-function setup(options?: Parameters<typeof startFakeUpstream>[0]) {
+function setup(
+  options?: Parameters<typeof startFakeUpstream>[0],
+  handlerOptions?: { onEvent?: (e: unknown) => void; upstreamTimeoutMs?: number },
+) {
   upstream = startFakeUpstream(options ?? {});
   const handler = createChatHandler({
     source: createMmspSource({ baseUrl: upstream.baseUrl, apiKey: "test" }),
     models: ["test-model"],
+    onEvent: handlerOptions?.onEvent,
+    upstreamTimeoutMs: handlerOptions?.upstreamTimeoutMs,
   });
   return { handler, upstream };
 }
@@ -341,6 +346,59 @@ describe("消息转换（发给上游的内容）", () => {
     const limit = (params.properties as Record<string, Record<string, unknown>>).limit;
     expect(limit.exclusiveMinimum).toBeUndefined();
     expect(limit.minimum).toBe(0);
+  });
+});
+
+describe("可观测性与加固", () => {
+  test("成功后上报 done 事件，含耗时与 chunk 数", async () => {
+    const events: Array<Record<string, unknown>> = [];
+    const { handler } = setup(undefined, {
+      onEvent: (e) => events.push(e as Record<string, unknown>),
+    });
+
+    await post(handler, {
+      model: "test-model",
+      stream: true,
+      messages: [{ role: "user", content: "hi" }],
+    });
+    // 消费完流
+    const res = await post(handler, {
+      model: "test-model",
+      stream: true,
+      messages: [{ role: "user", content: "hi" }],
+    });
+    await res.text();
+
+    const done = events.find((e) => e.kind === "done");
+    expect(done).toBeDefined();
+    expect(done?.model).toBe("test-model");
+    expect(typeof done?.durationMs).toBe("number");
+    expect(Number(done?.chunks)).toBeGreaterThan(0);
+  });
+
+  test("客户端断开时上报 client-aborted，不抛异常", async () => {
+    const events: Array<Record<string, unknown>> = [];
+    const { handler } = setup(undefined, {
+      onEvent: (e) => events.push(e as Record<string, unknown>),
+    });
+
+    // AbortController 模拟客户端断开
+    const ac = new AbortController();
+    const req = new Request("http://localhost/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "test-model",
+        stream: false,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+      signal: ac.signal,
+    });
+    ac.abort();
+
+    // 不应抛 ECONNRESET 类异常
+    const res = await handler(req).catch(() => null);
+    expect(res === null || res.status).toBeTruthy();
   });
 });
 

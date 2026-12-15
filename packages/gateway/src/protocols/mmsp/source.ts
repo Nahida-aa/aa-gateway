@@ -28,19 +28,20 @@ export interface MmspSource {
     modelID: string,
     messages: UniMessage[],
     config: UniConfig,
+    signal?: AbortSignal,
   ): AsyncGenerator<UniEvent>;
 }
 
 export function createMmspSource(options: MmspSourceOptions): MmspSource {
   return {
-    stream(modelID, messages, config) {
+    stream(modelID, messages, config, signal) {
       const client = new AutoLLMClient({
         model: modelID,
         clientType: "mmsp",
         baseUrl: options.baseUrl,
         apiKey: options.apiKey,
       });
-      return client.streamingResponse({ messages, config });
+      return client.streamingResponse({ messages, config, signal });
     },
   };
 }
